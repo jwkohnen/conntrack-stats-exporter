@@ -79,3 +79,26 @@ workflows:
     steps:
       - name: "Build and publish"
         command: bash .tangled/ci/run.sh aarch64-linux arm64 1
+
+  # Weekly vulnerability scan. It is expected to fail while the pinned Go
+  # toolchain has a known reachable vulnerability.
+  govulncheck:
+    when:
+      - event: ["schedule"]
+        schedule:
+          - cron: "H 5 * * 1"
+      - event: ["manual"]
+
+    engine: microvm
+    image: nixos
+    dependencies:
+      - nix
+    environment:
+      NIX_CONFIG: "experimental-features = nix-command flakes"
+      # The spindle clones with `git init`, which defaults to SHA-1. This knot
+      # hosts SHA-256 repositories, so create the workspace repo with SHA-256.
+      GIT_DEFAULT_HASH: "sha256"
+    runs_on: [amd64]
+    steps:
+      - name: "Run govulncheck"
+        command: nix develop path:.#devShells.x86_64-linux.default -c govulncheck ./...
