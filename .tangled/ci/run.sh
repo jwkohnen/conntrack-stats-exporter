@@ -33,8 +33,9 @@ if [ -z "${DOCKERHUB_TOKEN:-}" ]; then
 fi
 
 # Match the tags docker/metadata-action produces in
-# .github/workflows/release.yaml. latest belongs to main branch pushes only;
-# tag pushes publish the tag and sha tags, and missing refs fail closed.
+# .github/workflows/release.yaml. Only main publishes latest; other branches
+# publish their sanitized bookmark name; only semver tags publish; missing or
+# invalid refs fail closed.
 short_sha=${TANGLED_SHA:0:7}
 ref_type=${TANGLED_REF_TYPE:-}
 ref_name=${TANGLED_REF_NAME:-}
@@ -51,11 +52,20 @@ if [ -z "$ref_type" ] && [ -n "${TANGLED_REF:-}" ]; then
   esac
 fi
 
+sanitize_tag() {
+  local tag=${1//\//-}
+  tag=${tag//[^A-Za-z0-9_.-]/-}
+  while [[ "$tag" == [-.]* ]]; do
+    tag=${tag#?}
+  done
+  printf '%s' "${tag:0:128}"
+}
+
 tags=()
 if [ "$ref_type" = "tag" ] && [ -n "$ref_name" ]; then
-  if [ "$ref_name" = "latest" ]; then
-    echo "refusing to publish tag latest; latest is reserved for main branch pushes"
-    exit 1
+  if [[ ! "$ref_name" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+    echo "tag $ref_name is not semver; skipping publish"
+    exit 0
   fi
   tags+=("$ref_name")
   if [[ "$ref_name" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
@@ -65,10 +75,19 @@ if [ "$ref_type" = "tag" ] && [ -n "$ref_name" ]; then
     tags+=("${ref_name#v}")
   fi
   tags+=("sha-$short_sha")
-elif [ "$ref_type" = "branch" ] && [ "$ref_name" = "main" ]; then
-  tags+=("latest" "sha-$short_sha")
+elif [ "$ref_type" = "branch" ] && [ -n "$ref_name" ]; then
+  if [ "$ref_name" = "main" ]; then
+    tags+=("latest" "sha-$short_sha")
+  else
+    branch_tag=$(sanitize_tag "$ref_name")
+    if [ "$branch_tag" = "latest" ]; then
+      echo "branch $ref_name maps to the reserved tag latest; skipping publish"
+      exit 0
+    fi
+    tags+=("$branch_tag" "sha-$short_sha")
+  fi
 else
-  echo "ref $ref_type ${ref_name:-<none>} is neither main nor a tag; skipping publish"
+  echo "ref $ref_type ${ref_name:-<none>} is neither a branch nor a semver tag; skipping publish"
   exit 0
 fi
 

@@ -3,23 +3,43 @@ name: Push to Registry
 on:
   push:
     branches:
-      - 'main'
+      - '**'
     tags:
       - '*'
 
 jobs:
   docker:
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
     name: Push Docker Image
     runs-on: ubuntu-24.04
     steps:
+      - name: Check ref is publishable
+        id: refcheck
+        run: |
+          skip=false
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+              echo "tag $GITHUB_REF_NAME is not semver"
+              skip=true
+            fi
+          elif [ "$GITHUB_REF" = "refs/heads/latest" ]; then
+            echo "branch latest maps to the reserved latest tag"
+            skip=true
+          fi
+          if [ "$skip" = "true" ]; then
+            echo "skipping publish"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Check out source code
+        if: steps.refcheck.outputs.skip != 'true'
         uses: actions/checkout@v7
 
       - name: Set up Docker Buildx
+        if: steps.refcheck.outputs.skip != 'true'
         uses: docker/setup-buildx-action@v4
 
       - name: Login to Docker Hub
+        if: steps.refcheck.outputs.skip != 'true'
         uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -27,13 +47,17 @@ jobs:
 
       - name: Docker metadata action
         id: meta
+        if: steps.refcheck.outputs.skip != 'true'
         uses: docker/metadata-action@v6
         with:
           images: |
             jwkohnen/conntrack-stats-exporter
+          flavor: |
+            latest=false
           tags: |
             type=raw,value=latest,enable=${{ github.ref == format('refs/heads/{0}', 'main') }}
-            type=ref,event=tag,enable=${{ github.ref_name != 'latest' }}
+            type=ref,event=branch,enable=${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/latest' }}
+            type=semver,pattern={{raw}}
             type=semver,pattern=v{{version}}
             type=semver,pattern=v{{major}}.{{minor}}
             type=semver,pattern=v{{major}}
@@ -41,6 +65,7 @@ jobs:
 
       - name: Build & Push
         id: docker_build
+        if: steps.refcheck.outputs.skip != 'true'
         uses: docker/build-push-action@v7
         with:
           platforms: linux/amd64,linux/arm64
@@ -48,4 +73,5 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
 
       - name: Image digest
+        if: steps.refcheck.outputs.skip != 'true'
         run: echo ${{ steps.docker_build.outputs.digest }}
