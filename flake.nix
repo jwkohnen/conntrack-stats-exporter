@@ -4,8 +4,8 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     # 26.05 is the last nixpkgs release supporting Intel Darwin; keep it frozen
-    # for the x86_64-darwin dev shell. It also carries the Go 1.27.5 security
-    # update while nixos-26.11 still packages 1.27.4.
+    # for the x86_64-darwin dev shell. Its Go package also serves as a fallback
+    # when the primary channel lags behind upstream.
     nixpkgsDarwin.url = "github:NixOS/nixpkgs/nixos-26.05";
   };
 
@@ -30,7 +30,32 @@
       forEachSystem = f: nixpkgs.lib.genAttrs systems (system: f { inherit system; });
       forEachDevSystem = f: nixpkgs.lib.genAttrs devSystems (system: f { inherit system; });
       stableFor = system: if system == "x86_64-darwin" then nixpkgsDarwin else nixpkgs;
-      go1275For = system: (import nixpkgsDarwin { inherit system; }).go_1_27;
+
+      # Bump these when moving Go patch versions. If either nixpkgs input already
+      # carries the requested version, its package is used; otherwise Go is built
+      # from the pinned upstream source hash.
+      goVersion = "1.27.5";
+      goSrcHash = "sha256-cri6xmlmaxpycG8HA7q/iTbzFhg6/UzcR5rbKlmzR3k=";
+      goFor =
+        system:
+        let
+          fromPrimary = (import nixpkgs { inherit system; }).go_1_27;
+          fromFrozen = (import nixpkgsDarwin { inherit system; }).go_1_27;
+        in
+        if fromPrimary.version == goVersion then
+          fromPrimary
+        else if fromFrozen.version == goVersion then
+          fromFrozen
+        else
+          fromPrimary.overrideAttrs (
+            finalAttrs: _: {
+              version = goVersion;
+              src = fromPrimary.fetchurl {
+                url = "https://go.dev/dl/go${finalAttrs.version}.src.tar.gz";
+                hash = goSrcHash;
+              };
+            }
+          );
     in
     {
       packages = forEachSystem (
@@ -40,7 +65,7 @@
 
           inherit (pkgs) lib;
 
-          go = go1275For system;
+          go = goFor system;
           buildGoModule = pkgs.buildGo127Module.override { inherit go; };
 
           conntrack-stats-exporter = buildGoModule {
@@ -130,7 +155,7 @@
         { system }:
         let
           pkgs = import (stableFor system) { inherit system; };
-          go = go1275For system;
+          go = goFor system;
         in
         {
           default = pkgs.mkShell {
