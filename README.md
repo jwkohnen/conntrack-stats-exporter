@@ -1,9 +1,12 @@
 # Prometheus Node Exporter
 
-NOTE: THIS PROJECT IS DEPRECATED AND IN MAINTENANCE MODE!
+NOTE: This project is hosted mainly on
+https://tangled.org/joh.dev/conntrack-stats-exporter; GitHub is mirror only.
 
 Since quite a while now the Linux kernel does export conntrack stats via the
-procfs and also Prometheus Node Exporter exports them if available.
+procfs and also Prometheus Node Exporter exports them if available.  This
+exporter preceeded that and its usage proposition today is its small 
+footprint and focus.
 
 This Exporter will emit an log line at start up if the procfs makes the stats
 available.
