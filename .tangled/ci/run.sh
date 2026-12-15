@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# Shared Tangled CI entrypoint. Each architecture's workflow calls this with
+# the executor's Nix system, the OCI architecture, and whether this job
+# assembles the shared multi-arch tags.
+set -euo pipefail
+
+system=${1:?usage: run.sh <system> <arch> <assemble>}
+arch=${2:?usage: run.sh <system> <arch> <assemble>}
+assemble=${3:?usage: run.sh <system> <arch> <assemble>}
+
+: "${IMAGE:?IMAGE must name the target repository}"
+
+image="path:.#packages.$system.image"
+
+nix flake check --no-build path:.
+nix build --no-link --print-out-paths "path:.#packages.$system.conntrack-stats-exporter"
+
+out=$(nix build --no-link --print-out-paths "$image")
+echo "image archive: $out"
+stat --format='size: %s bytes' "$out"
+tar --list --file="$out"
+
+# Do not publish from pull requests, including untrusted fork runs.
+if [ "${TANGLED_PIPELINE_KIND:-}" = "pull_request" ]; then
+  echo "pull request run; skipping publish"
+  exit 0
+fi
+
+# DOCKERHUB_TOKEN is a repository secret; skip until it is configured.
+if [ -z "${DOCKERHUB_TOKEN:-}" ]; then
+  echo "DOCKERHUB_TOKEN is not set; skipping publish"
+  exit 0
+fi
+
+# Match the tags docker/metadata-action produces in
+# .github/workflows/release.yaml.
+short_sha=${TANGLED_SHA:0:7}
+ref_type=${TANGLED_REF_TYPE:-}
+ref_name=${TANGLED_REF_NAME:-}
+if [ -z "$ref_type" ] && [ -n "${TANGLED_REF:-}" ]; then
+  case "$TANGLED_REF" in
+    refs/tags/*)
+      ref_type=tag
+      ref_name=${TANGLED_REF#refs/tags/}
+      ;;
+    refs/heads/*)
+      ref_type=branch
+      ref_name=${TANGLED_REF#refs/heads/}
+      ;;
+  esac
+fi
+
+tags=()
+if [ "$ref_type" = "tag" ]; then
+  tags+=("$ref_name")
+  if [[ "$ref_name" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+    tags+=("v${BASH_REMATCH[1]}.${BASH_REMATCH[2]}" "v${BASH_REMATCH[1]}")
+  elif [[ "$ref_name" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)- ]]; then
+    # metadata-action's semver patterns use the bare version for pre-releases.
+    tags+=("${ref_name#v}")
+  fi
+  tags+=("sha-$short_sha" "latest")
+elif { [ "$ref_type" = "branch" ] && [ "$ref_name" = "main" ]; } || [ -z "$ref_type" ]; then
+  tags+=("latest" "sha-$short_sha")
+else
+  echo "ref $ref_type ${ref_name:-<none>} is neither main nor a tag; skipping publish"
+  exit 0
+fi
+
+printf 'tags: %s\n' "${tags[*]}"
+
+workdir=$(mktemp -d)
+authfile="$workdir/auth.json"
+trap 'rm -rf "$workdir"' EXIT
+
+echo "$DOCKERHUB_TOKEN" | \
+  skopeo login --username jwkohnen --password-stdin \
+    --authfile "$authfile" docker.io
+
+# Docker Hub has no way to stage an image out of band, so each architecture
+# pushes its own suffixed tags. The microVM has no /etc/containers/policy.json.
+# The source is the image built locally in this job, so skip signature policy
+# checks.
+for tag in "${tags[@]}"; do
+  skopeo --insecure-policy copy --authfile "$authfile" \
+    "docker-archive:$out" "docker://$IMAGE:$tag-$arch"
+done
+
+if [ "$assemble" != "1" ]; then
+  exit 0
+fi
+
+# Wait for the other architecture's tags. The build workflows run in parallel
+# on their own executors; a separate waiting workflow would hold one of the two
+# single-slot executors and deadlock.
+if [ "$arch" = "amd64" ]; then
+  other=arm64
+else
+  other=amd64
+fi
+wait_seconds=${MANIFEST_WAIT_SECONDS:-300}
+deadline=$((SECONDS + wait_seconds))
+# --raw fetches the manifest only. A plain inspect also downloads the image
+# config blob, which Docker Hub serves from its CDN, and that download is the
+# one thing the guest could not do while pushing the same image worked. The
+# error is printed rather than swallowed, so a failure is not just a timeout.
+for tag in "${tags[@]}"; do
+  while :; do
+    if err=$(skopeo inspect --authfile "$authfile" --raw \
+      "docker://$IMAGE:$tag-$other" 2>&1 >/dev/null); then
+      break
+    fi
+    printf '%s waiting for %s: %s\n' \
+      "$(date -u +%H:%M:%S)" "$IMAGE:$tag-$other" "${err%%$'\n'*}" >&2
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      echo "timed out after ${wait_seconds}s waiting for $IMAGE:$tag-$other" >&2
+      exit 1
+    fi
+    sleep 10
+  done
+done
+
+# Assemble the single-architecture images into one OCI image index. The index
+# is a few hundred bytes; it references the two images and does not contain
+# their layers. Every tag points at the same pair of images, so fetch the
+# first architecture tag once per platform.
+source_tag=${tags[0]}
+mkdir -p "$workdir/oci/blobs/sha256"
+printf '{"imageLayoutVersion":"1.0.0"}' > "$workdir/oci/oci-layout"
+for platform in amd64 arm64; do
+  skopeo --insecure-policy copy --authfile "$authfile" \
+    "docker://$IMAGE:$source_tag-$platform" "oci:$workdir/oci-$platform:latest"
+  cp -r "$workdir/oci-$platform/blobs/sha256/." "$workdir/oci/blobs/sha256/"
+  jq --arg arch "$platform" \
+    '.manifests[0] + {platform: {architecture: $arch, os: "linux"}}' \
+    "$workdir/oci-$platform/index.json" > "$workdir/desc-$platform.json"
+done
+
+jq -s '{schemaVersion: 2, mediaType: "application/vnd.oci.image.index.v1+json", manifests: .}' \
+  "$workdir/desc-amd64.json" "$workdir/desc-arm64.json" > "$workdir/index-blob.json"
+digest=$(sha256sum "$workdir/index-blob.json" | cut -d' ' -f1)
+size=$(stat -c%s "$workdir/index-blob.json")
+cp "$workdir/index-blob.json" "$workdir/oci/blobs/sha256/$digest"
+jq -n --arg digest "sha256:$digest" --argjson size "$size" \
+  '{schemaVersion: 2, mediaType: "application/vnd.oci.image.index.v1+json",
+    manifests: [{mediaType: "application/vnd.oci.image.index.v1+json",
+                 digest: $digest, size: $size,
+                 annotations: {"org.opencontainers.image.ref.name": "latest"}}]}' \
+  > "$workdir/oci/index.json"
+tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+  -C "$workdir/oci" -cf "$workdir/multiarch.tar" oci-layout index.json blobs
+
+# Push each shared tag once, as a manifest list containing both architectures.
+for tag in "${tags[@]}"; do
+  skopeo --insecure-policy copy --authfile "$authfile" --all \
+    "oci-archive:$workdir/multiarch.tar" "docker://$IMAGE:$tag"
+done

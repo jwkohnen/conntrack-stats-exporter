@@ -1,0 +1,76 @@
+# Tangled CI. `main` is the branch hosted on Tangled.
+#
+# Reference: https://tangled.sh/docs/spindles/writing-workflows/
+#
+# The spindle has one executor per architecture. A workflow runs on a single
+# executor, and `runs_on` requires every listed label, so each architecture
+# gets its own workflow. Both run in parallel and build natively.
+#
+# Tangled has no shared YAML anchors across `workflows:` entries and no build
+# staging between workflows. The shared shell lives in .tangled/ci/run.sh; the
+# common YAML blocks are repeated.
+#
+# Docker Hub cannot be handed two architecture pushes for one tag without a
+# race. Each build pushes architecture-suffixed tags (`<tag>-amd64`,
+# `<tag>-arm64`) and one workflow then assembles and pushes each shared tag
+# once, as a multi-arch OCI image index. The shared tags match the GitHub
+# workflow in .github/workflows/release.yaml:
+#   main push:  latest, sha-<short>
+#   vX.Y.Z tag: vX.Y.Z, vX.Y, vX, sha-<short>, latest
+#   other tag:  <tag>, sha-<short>, latest
+workflows:
+  build-amd64:
+    when:
+      - event: ["push", "pull_request"]
+        branch: ["main"]
+      - event: ["push"]
+        tag: ["*"]
+      - event: ["manual"]
+
+    engine: microvm
+    image: nixos
+    dependencies:
+      - nix
+      - skopeo
+      - jq
+    environment:
+      NIX_CONFIG: "experimental-features = nix-command flakes"
+      # The spindle clones with `git init`, which defaults to SHA-1. This knot
+      # hosts SHA-256 repositories, so create the workspace repo with SHA-256.
+      GIT_DEFAULT_HASH: "sha256"
+      IMAGE: "jwkohnen/conntrack-stats-exporter"
+      # Seconds the assembling job waits for the other architecture's tags.
+      # The spindle's workflow timeout must exceed the build time plus this.
+      MANIFEST_WAIT_SECONDS: "300"
+    runs_on: [amd64]
+    steps:
+      - name: "Build and publish"
+        command: bash .tangled/ci/run.sh x86_64-linux amd64 0
+
+  build-arm64:
+    when:
+      - event: ["push", "pull_request"]
+        branch: ["main"]
+      - event: ["push"]
+        tag: ["*"]
+      - event: ["manual"]
+
+    engine: microvm
+    image: nixos
+    dependencies:
+      - nix
+      - skopeo
+      - jq
+    environment:
+      NIX_CONFIG: "experimental-features = nix-command flakes"
+      # The spindle clones with `git init`, which defaults to SHA-1. This knot
+      # hosts SHA-256 repositories, so create the workspace repo with SHA-256.
+      GIT_DEFAULT_HASH: "sha256"
+      IMAGE: "jwkohnen/conntrack-stats-exporter"
+      # Seconds the assembling job waits for the other architecture's tags.
+      # The spindle's workflow timeout must exceed the build time plus this.
+      MANIFEST_WAIT_SECONDS: "300"
+    runs_on: [arm64]
+    steps:
+      - name: "Build and publish"
+        command: bash .tangled/ci/run.sh aarch64-linux arm64 1
