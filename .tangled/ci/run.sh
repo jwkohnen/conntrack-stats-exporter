@@ -32,10 +32,9 @@ if [ -z "${DOCKERHUB_TOKEN:-}" ]; then
   exit 1
 fi
 
-# Match the tags docker/metadata-action produces in
-# .github/workflows/release.yaml. Only main publishes latest; other branches
-# publish their sanitized bookmark name; only semver tags publish; missing or
-# invalid refs fail closed.
+# Tag policy: only main publishes latest; other branches publish their
+# sanitized bookmark name; only semver tags publish; missing or invalid refs
+# fail closed.
 short_sha=${TANGLED_SHA:0:7}
 ref_type=${TANGLED_REF_TYPE:-}
 ref_name=${TANGLED_REF_NAME:-}
@@ -71,7 +70,7 @@ if [ "$ref_type" = "tag" ] && [ -n "$ref_name" ]; then
   if [[ "$ref_name" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
     tags+=("v${BASH_REMATCH[1]}.${BASH_REMATCH[2]}" "v${BASH_REMATCH[1]}")
   elif [[ "$ref_name" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)- ]]; then
-    # metadata-action's semver patterns use the bare version for pre-releases.
+    # Pre-release tags also publish the bare version tag.
     tags+=("${ref_name#v}")
   fi
   tags+=("sha-$short_sha")

@@ -13,8 +13,7 @@
 # Docker Hub cannot be handed two architecture pushes for one tag without a
 # race. Each build pushes architecture-suffixed tags (`<tag>-amd64`,
 # `<tag>-arm64`) and one workflow then assembles and pushes each shared tag
-# once, as a multi-arch OCI image index. The shared tags match the GitHub
-# workflow in .github/workflows/release.yaml. Only main publishes latest; other
+# once, as a multi-arch OCI image index. Only main publishes latest; other
 # branches publish their sanitized bookmark name; only semver tags publish:
 #   main push:       latest, sha-<short>
 #   other bookmark:  <name>, sha-<short>
