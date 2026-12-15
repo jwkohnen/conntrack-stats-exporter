@@ -1,4 +1,4 @@
 /conntrack-stats-exporter
-/.idea
+.direnv
 vendor/
 result
