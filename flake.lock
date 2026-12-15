@@ -16,9 +16,26 @@
         "type": "github"
       }
     },
+    "nixpkgsDarwin": {
+      "locked": {
+        "lastModified": 1797294582,
+        "narHash": "sha256-wh8Pnx5zmTkWtD1m51O4MbTtpV55y61KSLTyb7VQNjc=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "30b364446a7aa3aeffd1995c318a599063e6d541",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-26.05",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
     "root": {
       "inputs": {
-        "nixpkgs": "nixpkgs"
+        "nixpkgs": "nixpkgs",
+        "nixpkgsDarwin": "nixpkgsDarwin"
       }
     }
   },

@@ -1,17 +1,34 @@
 {
   description = "conntrack-stats-exporter, packaged as a minimal OCI image";
 
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
+    # 26.05 is the last nixpkgs release supporting Intel Darwin; keep it frozen
+    # for the x86_64-darwin dev shell.
+    nixpkgsDarwin.url = "github:NixOS/nixpkgs/nixos-26.05";
+  };
 
   outputs =
-    { self, nixpkgs }:
+    {
+      self,
+      nixpkgs,
+      nixpkgsDarwin,
+    }:
     let
       systems = [
         "x86_64-linux"
         "aarch64-linux"
       ];
 
+      devSystems = [
+        "x86_64-linux"
+        "x86_64-darwin"
+        "aarch64-darwin"
+      ];
+
       forEachSystem = f: nixpkgs.lib.genAttrs systems (system: f { inherit system; });
+      forEachDevSystem = f: nixpkgs.lib.genAttrs devSystems (system: f { inherit system; });
+      stableFor = system: if system == "x86_64-darwin" then nixpkgsDarwin else nixpkgs;
     in
     {
       packages = forEachSystem (
@@ -101,6 +118,24 @@
         {
           inherit conntrack-stats-exporter conntrack image;
           default = image;
+        }
+      );
+
+      devShells = forEachDevSystem (
+        { system }:
+        let
+          pkgs = import (stableFor system) { inherit system; };
+        in
+        {
+          default = pkgs.mkShell {
+            packages = with pkgs; [
+              go_1_27
+              gopls
+              golangci-lint
+              govulncheck
+              gcc
+            ];
+          };
         }
       );
 
