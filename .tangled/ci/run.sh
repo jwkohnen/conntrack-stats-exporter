@@ -12,21 +12,25 @@ assemble=${3:?usage: run.sh <system> <arch> <assemble>}
 
 image="path:.#packages.$system.image"
 
-nix flake check --no-build path:.
-nix build --no-link --print-out-paths "path:.#packages.$system.conntrack-stats-exporter"
+build_image() {
+  nix flake check --no-build path:.
+  nix build --no-link --print-out-paths "path:.#packages.$system.conntrack-stats-exporter"
 
-out=$(nix build --no-link --print-out-paths "$image")
-echo "image archive: $out"
-stat --format='size: %s bytes' "$out"
-tar --list --file="$out"
+  out=$(nix build --no-link --print-out-paths "$image")
+  echo "image archive: $out"
+  stat --format='size: %s bytes' "$out"
+  tar --list --file="$out"
+}
 
-# Do not publish from pull requests, including untrusted fork runs.
+# Do not publish from pull requests, including untrusted fork runs, but still
+# build the image to catch breakage.
 if [ "${TANGLED_PIPELINE_KIND:-}" = "pull_request" ]; then
+  build_image
   echo "pull request run; skipping publish"
   exit 0
 fi
 
-# DOCKERHUB_TOKEN is a repository secret; skip until it is configured.
+# DOCKERHUB_TOKEN is a repository secret.
 if [ -z "${DOCKERHUB_TOKEN:-}" ]; then
   echo "DOCKERHUB_TOKEN is not set; skipping publish"
   exit 1
@@ -35,7 +39,8 @@ fi
 # Tag policy: only main publishes latest; other branches publish their
 # sanitized bookmark name; only semver tags publish; missing or invalid refs
 # fail closed.
-short_sha=${TANGLED_SHA:0:7}
+commit_sha=${TANGLED_SHA:?TANGLED_SHA is not set}
+commit_tag="sha-$commit_sha"
 ref_type=${TANGLED_REF_TYPE:-}
 ref_name=${TANGLED_REF_NAME:-}
 if [ -z "$ref_type" ] && [ -n "${TANGLED_REF:-}" ]; then
@@ -73,17 +78,17 @@ if [ "$ref_type" = "tag" ] && [ -n "$ref_name" ]; then
     # Pre-release tags also publish the bare version tag.
     tags+=("${ref_name#v}")
   fi
-  tags+=("sha-$short_sha")
+  tags+=("$commit_tag")
 elif [ "$ref_type" = "branch" ] && [ -n "$ref_name" ]; then
   if [ "$ref_name" = "main" ]; then
-    tags+=("latest" "sha-$short_sha")
+    tags+=("latest" "$commit_tag")
   else
     branch_tag=$(sanitize_tag "$ref_name")
     if [ "$branch_tag" = "latest" ]; then
       echo "branch $ref_name maps to the reserved tag latest; skipping publish"
       exit 0
     fi
-    tags+=("$branch_tag" "sha-$short_sha")
+    tags+=("$branch_tag" "$commit_tag")
   fi
 else
   echo "ref $ref_type ${ref_name:-<none>} is neither a branch nor a semver tag; skipping publish"
@@ -92,6 +97,14 @@ fi
 
 printf 'tags: %s\n' "${tags[*]}"
 
+# A semver tag is only pushed after the branch pipeline for the same commit has
+# published the multi-arch commit tag. Do not build on a tag push: the assembler
+# copies that image index to the version tags, and the other architecture exits.
+if [ "$ref_type" = "tag" ] && [ "$assemble" != "1" ]; then
+  echo "tag push; $arch workflow does not publish tags"
+  exit 0
+fi
+
 workdir=$(mktemp -d)
 authfile="$workdir/auth.json"
 trap 'rm -rf "$workdir"' EXIT
@@ -99,6 +112,20 @@ trap 'rm -rf "$workdir"' EXIT
 echo "$DOCKERHUB_TOKEN" | \
   skopeo login --username jwkohnen --password-stdin \
     --authfile "$authfile" docker.io
+
+if [ "$ref_type" = "tag" ]; then
+  for tag in "${tags[@]}"; do
+    # The commit tag is already published by the branch pipeline.
+    if [ "$tag" = "$commit_tag" ]; then
+      continue
+    fi
+    skopeo --insecure-policy copy --authfile "$authfile" --all \
+      "docker://$IMAGE:$commit_tag" "docker://$IMAGE:$tag"
+  done
+  exit 0
+fi
+
+build_image
 
 # Docker Hub has no way to stage an image out of band, so each architecture
 # pushes its own suffixed tags. The microVM has no /etc/containers/policy.json.
