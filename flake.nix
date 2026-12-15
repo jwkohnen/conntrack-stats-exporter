@@ -4,8 +4,7 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     # 26.05 is the last nixpkgs release supporting Intel Darwin; keep it frozen
-    # for the x86_64-darwin dev shell. It also carries the Go 1.27.5 package
-    # while nixos-26.11 still ships Go 1.27.4.
+    # for the x86_64-darwin dev shell.
     nixpkgsDarwin.url = "github:NixOS/nixpkgs/nixos-26.05";
   };
 
@@ -31,8 +30,30 @@
       forEachDevSystem = f: nixpkgs.lib.genAttrs devSystems (system: f { inherit system; });
       stableFor = system: if system == "x86_64-darwin" then nixpkgsDarwin else nixpkgs;
 
-      # nixos-26.11 still ships Go 1.27.4; use Go 1.27.5 from the 26.05 input.
-      goFor = system: (import nixpkgsDarwin { inherit system; }).go_1_27;
+      # Go version knob: bump goVersion and goSrcHash together. The matching
+      # nixpkgs go_1_XX package supplies the build recipe; if nixpkgs already
+      # has that exact version, use its cached package unchanged.
+      goVersion = "1.27.5";
+      goSrcHash = "sha256-cri6xmlmaxpycG8HA7q/iTbzFhg6/UzcR5rbKlmzR3k=";
+      goFor =
+        system:
+        let
+          pkgs = import (stableFor system) { inherit system; };
+          attr = "go_${builtins.replaceStrings [ "." ] [ "_" ] (pkgs.lib.versions.majorMinor goVersion)}";
+          base = pkgs.${attr};
+        in
+        if base.version == goVersion then
+          base
+        else
+          base.overrideAttrs (
+            finalAttrs: _: {
+              version = goVersion;
+              src = pkgs.fetchurl {
+                url = "https://go.dev/dl/go${finalAttrs.version}.src.tar.gz";
+                hash = goSrcHash;
+              };
+            }
+          );
     in
     {
       packages = forEachSystem (
