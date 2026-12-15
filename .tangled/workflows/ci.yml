@@ -14,10 +14,11 @@
 # race. Each build pushes architecture-suffixed tags (`<tag>-amd64`,
 # `<tag>-arm64`) and one workflow then assembles and pushes each shared tag
 # once, as a multi-arch OCI image index. The shared tags match the GitHub
-# workflow in .github/workflows/release.yaml:
+# workflow in .github/workflows/release.yaml. Only a main branch push moves
+# latest; tags never do:
 #   main push:  latest, sha-<short>
-#   vX.Y.Z tag: vX.Y.Z, vX.Y, vX, sha-<short>, latest
-#   other tag:  <tag>, sha-<short>, latest
+#   vX.Y.Z tag: vX.Y.Z, vX.Y, vX, sha-<short>
+#   other tag:  <tag>, sha-<short>
 workflows:
   build-amd64:
     when:

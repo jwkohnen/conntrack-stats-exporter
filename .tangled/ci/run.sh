@@ -29,11 +29,12 @@ fi
 # DOCKERHUB_TOKEN is a repository secret; skip until it is configured.
 if [ -z "${DOCKERHUB_TOKEN:-}" ]; then
   echo "DOCKERHUB_TOKEN is not set; skipping publish"
-  exit 0
+  exit 1
 fi
 
 # Match the tags docker/metadata-action produces in
-# .github/workflows/release.yaml.
+# .github/workflows/release.yaml. latest belongs to main branch pushes only;
+# tag pushes publish the tag and sha tags, and missing refs fail closed.
 short_sha=${TANGLED_SHA:0:7}
 ref_type=${TANGLED_REF_TYPE:-}
 ref_name=${TANGLED_REF_NAME:-}
@@ -51,7 +52,11 @@ if [ -z "$ref_type" ] && [ -n "${TANGLED_REF:-}" ]; then
 fi
 
 tags=()
-if [ "$ref_type" = "tag" ]; then
+if [ "$ref_type" = "tag" ] && [ -n "$ref_name" ]; then
+  if [ "$ref_name" = "latest" ]; then
+    echo "refusing to publish tag latest; latest is reserved for main branch pushes"
+    exit 1
+  fi
   tags+=("$ref_name")
   if [[ "$ref_name" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
     tags+=("v${BASH_REMATCH[1]}.${BASH_REMATCH[2]}" "v${BASH_REMATCH[1]}")
@@ -59,8 +64,8 @@ if [ "$ref_type" = "tag" ]; then
     # metadata-action's semver patterns use the bare version for pre-releases.
     tags+=("${ref_name#v}")
   fi
-  tags+=("sha-$short_sha" "latest")
-elif { [ "$ref_type" = "branch" ] && [ "$ref_name" = "main" ]; } || [ -z "$ref_type" ]; then
+  tags+=("sha-$short_sha")
+elif [ "$ref_type" = "branch" ] && [ "$ref_name" = "main" ]; then
   tags+=("latest" "sha-$short_sha")
 else
   echo "ref $ref_type ${ref_name:-<none>} is neither main nor a tag; skipping publish"

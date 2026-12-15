@@ -33,7 +33,7 @@ jobs:
             jwkohnen/conntrack-stats-exporter
           tags: |
             type=raw,value=latest,enable=${{ github.ref == format('refs/heads/{0}', 'main') }}
-            type=ref,event=tag
+            type=ref,event=tag,enable=${{ github.ref_name != 'latest' }}
             type=semver,pattern=v{{version}}
             type=semver,pattern=v{{major}}.{{minor}}
             type=semver,pattern=v{{major}}
