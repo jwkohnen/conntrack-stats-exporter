@@ -80,8 +80,7 @@ workflows:
       - name: "Build and publish"
         command: bash .tangled/ci/run.sh aarch64-linux arm64 1
 
-  # Weekly vulnerability scan. It is expected to fail while the pinned Go
-  # toolchain has a known reachable vulnerability.
+  # Weekly vulnerability scan from the flake dev shell.
   govulncheck:
     when:
       - event: ["schedule"]

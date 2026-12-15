@@ -4,7 +4,8 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     # 26.05 is the last nixpkgs release supporting Intel Darwin; keep it frozen
-    # for the x86_64-darwin dev shell.
+    # for the x86_64-darwin dev shell. It also carries the Go 1.27.5 security
+    # update while nixos-26.11 still packages 1.27.4.
     nixpkgsDarwin.url = "github:NixOS/nixpkgs/nixos-26.05";
   };
 
@@ -29,6 +30,7 @@
       forEachSystem = f: nixpkgs.lib.genAttrs systems (system: f { inherit system; });
       forEachDevSystem = f: nixpkgs.lib.genAttrs devSystems (system: f { inherit system; });
       stableFor = system: if system == "x86_64-darwin" then nixpkgsDarwin else nixpkgs;
+      go1275For = system: (import nixpkgsDarwin { inherit system; }).go_1_27;
     in
     {
       packages = forEachSystem (
@@ -38,7 +40,10 @@
 
           inherit (pkgs) lib;
 
-          conntrack-stats-exporter = pkgs.buildGo127Module {
+          go = go1275For system;
+          buildGoModule = pkgs.buildGo127Module.override { inherit go; };
+
+          conntrack-stats-exporter = buildGoModule {
             pname = "conntrack-stats-exporter";
             version = "unstable-${self.shortRev or "dirty"}";
 
@@ -125,16 +130,19 @@
         { system }:
         let
           pkgs = import (stableFor system) { inherit system; };
+          go = go1275For system;
         in
         {
           default = pkgs.mkShell {
-            packages = with pkgs; [
-              go_1_27
+            packages = [
+              go
+            ]
+            ++ (with pkgs; [
               gopls
               golangci-lint
               govulncheck
               gcc
-            ];
+            ]);
           };
         }
       );
