@@ -260,9 +260,8 @@ func getConntrackStats(ctx context.Context) ([]byte, error) {
 }
 
 func withStderr(err error) error {
-	var exitErr *exec.ExitError
 
-	if errors.As(err, &exitErr) {
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 		if stderr := bytes.TrimSpace(exitErr.Stderr); len(stderr) > 0 {
 			return fmt.Errorf("%w: %s", err, stderr)
 		}
