@@ -1,6 +1,6 @@
 module github.com/jwkohnen/conntrack-stats-exporter
 
-go 1.26
+go 1.27
 
 require github.com/vishvananda/netns v0.0.5
 
