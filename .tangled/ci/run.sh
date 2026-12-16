@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Shared Tangled CI entrypoint. Each architecture's workflow calls this with
-# the executor's Nix system, the OCI architecture, and whether this job
-# assembles the shared multi-arch tags.
+# Build and assembly entrypoint for branch pushes and pull requests. Each
+# architecture's build workflow calls this with the executor's Nix system, the
+# OCI architecture, and whether this job assembles the shared multi-arch tags.
+# Semver tag publishing lives in publish-tags.sh and runs on amd64 only.
 set -euo pipefail
 
 system=${1:?usage: run.sh <system> <arch> <assemble>}
@@ -36,19 +37,15 @@ if [ -z "${DOCKERHUB_TOKEN:-}" ]; then
   exit 1
 fi
 
-# Tag policy: only main publishes latest; other branches publish their
-# sanitized bookmark name; only semver tags publish; missing or invalid refs
-# fail closed.
-commit_sha=${TANGLED_SHA:?TANGLED_SHA is not set}
+# Branch policy: only main publishes latest; other branches publish their
+# sanitized bookmark name; missing or invalid refs fail closed. Every branch
+# also publishes the full commit id as sha-<sha>.
+commit_sha=$(git rev-parse HEAD)
 commit_tag="sha-$commit_sha"
 ref_type=${TANGLED_REF_TYPE:-}
 ref_name=${TANGLED_REF_NAME:-}
 if [ -z "$ref_type" ] && [ -n "${TANGLED_REF:-}" ]; then
   case "$TANGLED_REF" in
-    refs/tags/*)
-      ref_type=tag
-      ref_name=${TANGLED_REF#refs/tags/}
-      ;;
     refs/heads/*)
       ref_type=branch
       ref_name=${TANGLED_REF#refs/heads/}
@@ -66,20 +63,7 @@ sanitize_tag() {
 }
 
 tags=()
-if [ "$ref_type" = "tag" ] && [ -n "$ref_name" ]; then
-  if [[ ! "$ref_name" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
-    echo "tag $ref_name is not semver; skipping publish"
-    exit 0
-  fi
-  tags+=("$ref_name")
-  if [[ "$ref_name" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
-    tags+=("v${BASH_REMATCH[1]}.${BASH_REMATCH[2]}" "v${BASH_REMATCH[1]}")
-  elif [[ "$ref_name" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)- ]]; then
-    # Pre-release tags also publish the bare version tag.
-    tags+=("${ref_name#v}")
-  fi
-  tags+=("$commit_tag")
-elif [ "$ref_type" = "branch" ] && [ -n "$ref_name" ]; then
+if [ "$ref_type" = "branch" ] && [ -n "$ref_name" ]; then
   if [ "$ref_name" = "main" ]; then
     tags+=("latest" "$commit_tag")
   else
@@ -91,19 +75,11 @@ elif [ "$ref_type" = "branch" ] && [ -n "$ref_name" ]; then
     tags+=("$branch_tag" "$commit_tag")
   fi
 else
-  echo "ref $ref_type ${ref_name:-<none>} is neither a branch nor a semver tag; skipping publish"
+  echo "ref $ref_type ${ref_name:-<none>} is not a branch; skipping publish"
   exit 0
 fi
 
 printf 'tags: %s\n' "${tags[*]}"
-
-# A semver tag is only pushed after the branch pipeline for the same commit has
-# published the multi-arch commit tag. Do not build on a tag push: the assembler
-# copies that image index to the version tags, and the other architecture exits.
-if [ "$ref_type" = "tag" ] && [ "$assemble" != "1" ]; then
-  echo "tag push; $arch workflow does not publish tags"
-  exit 0
-fi
 
 workdir=$(mktemp -d)
 authfile="$workdir/auth.json"
@@ -112,18 +88,6 @@ trap 'rm -rf "$workdir"' EXIT
 echo "$DOCKERHUB_TOKEN" | \
   skopeo login --username jwkohnen --password-stdin \
     --authfile "$authfile" docker.io
-
-if [ "$ref_type" = "tag" ]; then
-  for tag in "${tags[@]}"; do
-    # The commit tag is already published by the branch pipeline.
-    if [ "$tag" = "$commit_tag" ]; then
-      continue
-    fi
-    skopeo --insecure-policy copy --authfile "$authfile" --all \
-      "docker://$IMAGE:$commit_tag" "docker://$IMAGE:$tag"
-  done
-  exit 0
-fi
 
 build_image
 

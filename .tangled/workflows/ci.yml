@@ -11,19 +11,20 @@
 # common YAML blocks are repeated.
 #
 # Docker Hub cannot be handed two architecture pushes for one tag without a
-# race. Each build pushes architecture-suffixed tags (`<tag>-amd64`,
+# race. Each branch build pushes architecture-suffixed tags (`<tag>-amd64`,
 # `<tag>-arm64`) and one workflow then assembles and pushes each shared tag
 # once, as a multi-arch OCI image index. Only main publishes latest; other
-# branches publish their sanitized bookmark name; only semver tags publish:
+# branches publish their sanitized bookmark name:
 #   main push:       latest, sha-<full commit id>
 #   other bookmark:  <name>, sha-<full commit id>
-#   vX.Y.Z tag:      vX.Y.Z, vX.Y, vX, sha-<full commit id>
-#   non-semver tag:  nothing
 #
-# A semver tag does not build: it copies the multi-arch commit image already
-# published by the branch push to the version tags. This assumes the branch
-# pipeline for that commit succeeded; a tag push fails if the commit tag is
-# missing.
+# A semver tag is handled by the separate publish-tags workflow on amd64 only.
+# It does not build: it copies the multi-arch sha-<full commit id> image already
+# published by the branch push to the version tags:
+#   vX.Y.Z tag:      vX.Y.Z, vX.Y, vX
+#   non-semver tag:  nothing
+# This assumes the branch pipeline for that commit succeeded; a tag push fails
+# if the multi-arch commit tag is missing.
 workflows:
   build-amd64:
     when:
@@ -31,8 +32,6 @@ workflows:
         branch: ["main"]
       - event: ["push"]
         branch: ["**"]
-      - event: ["push"]
-        tag: ["*"]
       - event: ["manual"]
 
     engine: microvm
@@ -61,8 +60,6 @@ workflows:
         branch: ["main"]
       - event: ["push"]
         branch: ["**"]
-      - event: ["push"]
-        tag: ["*"]
       - event: ["manual"]
 
     engine: microvm
@@ -84,6 +81,28 @@ workflows:
     steps:
       - name: "Build and publish"
         command: bash .tangled/ci/run.sh aarch64-linux arm64 1
+
+  # Semver tags reuse the multi-arch commit image from the branch pipeline.
+  publish-tags:
+    when:
+      - event: ["push"]
+        tag: ["*"]
+
+    engine: microvm
+    image: nixos
+    dependencies:
+      - skopeo
+      - git
+    environment:
+      NIX_CONFIG: "experimental-features = nix-command flakes"
+      # The spindle clones with `git init`, which defaults to SHA-1. This knot
+      # hosts SHA-256 repositories, so create the workspace repo with SHA-256.
+      GIT_DEFAULT_HASH: "sha256"
+      IMAGE: "jwkohnen/conntrack-stats-exporter"
+    runs_on: [amd64]
+    steps:
+      - name: "Publish tags"
+        command: bash .tangled/ci/publish-tags.sh
 
   # Weekly vulnerability scan from the flake dev shell.
   govulncheck:
